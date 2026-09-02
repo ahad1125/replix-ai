@@ -17,6 +17,7 @@ class ProductUpdate(BaseModel):
     price: Decimal | None = Field(default=None, gt=0)
     category_id: uuid.UUID | None = None
     inventory: int | None = Field(default=None, ge=0)
+    is_available: bool | None = None
     
 class ProductRead(BaseModel):
     model_config=ConfigDict(from_attributes=True)
