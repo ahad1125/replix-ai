@@ -28,7 +28,7 @@ class AuthService:
     async def authenticate(self, email: str, password: str):
         user = await self.user_repo.get_by_email(email)
         if not user or not verify_password(password, user.hashed_password):
-            raise AppError('Invalid email or password', status_code=status.HTTP_410_GONE)
+            raise AppError('Invalid email or password', status_code=status.HTTP_401_UNAUTHORIZED)
         if not user.is_active:
             raise AppError("Account is inactive", status_code=status.HTTP_403_FORBIDDEN)
         

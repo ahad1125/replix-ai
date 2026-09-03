@@ -20,7 +20,9 @@ from app.models.business import Business
 from app.models.business_membership import BusinessMembership
 from app.models.product import Product
 from app.models.product_categories import ProductCategory
-
+from app.models.customer import Customer
+from app.models.order import Order
+from app.models.order_item import OrderItem
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

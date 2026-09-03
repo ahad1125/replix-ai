@@ -27,3 +27,36 @@ app.include_router(orders.router, prefix='/api/v1/orders', tags=['orders'])
 async def health():
     return {'status':'healthy','environment':settings.environment}
 
+
+# from app.tasks.tasks import ping_task
+
+@app.post('/test/celery-ping/')
+async def test_celery_ping(message: str = 'helle'):
+    task = ping_task.delay(message)
+    return {'task_id': task.id, 'status': 'queued'}
+
+@app.get('/test/celery-result/{task_id}')
+async def test_celery_result(task_id: str):
+    result = ping_task.AsyncResult(task_id)
+    return {'task_id': task_id, 'status': result.status, 'result': result.result}
+                             
+
+
+
+# 
+
+
+from app.tasks.tasks import ping_task, always_fail_task
+
+@app.post("/test/celery-fail")
+async def test_celery_fail():
+    task = always_fail_task.delay()
+    return {"task_id": task.id}
+
+
+from app.core.celery_app import celery_app
+
+@app.get("/test/celery-result/{task_id}")
+async def test_celery_result(task_id: str):
+    result = celery_app.AsyncResult(task_id)
+    return {"task_id": task_id, "status": result.status, "result": str(result.result)}

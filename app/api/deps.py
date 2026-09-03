@@ -7,10 +7,16 @@ import uuid
 from app.db.session import AsyncSessionLocal
 from app.core.security import decode_token
 from app.repositories.user_repository import UserRepository
-from app.repositories.business_repositories import BusinessRepository
+from app.repositories.business_repository import BusinessRepository
 from app.repositories.membership_repository import MembershipRepository
 from app.models.user import User
 from app.models.business import Business
+
+import redis.asyncio as redis
+from app.core.cache import CacheClient
+from app.core.redis import get_redis
+
+from app.services.product_service import ProductService
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
 
@@ -65,4 +71,11 @@ async def get_current_business(
     
     return business
             
-    
+async def get_cache_client(client: redis.Redis = Depends(get_redis)) -> CacheClient:
+    return CacheClient(client)
+
+async def get_product_service(
+    db: AsyncSession = Depends(get_db),
+    cache: CacheClient = Depends(get_cache_client),
+) -> ProductService:
+    return ProductService(db, cache)

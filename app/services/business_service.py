@@ -1,6 +1,6 @@
 import uuid
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.repositories.business_repositories import BusinessRepository
+from app.repositories.business_repository import BusinessRepository
 from app.repositories.membership_repository import MembershipRepository
 from app.models.business_membership import RoleEnum
 from app.core.exceptions import AppError
