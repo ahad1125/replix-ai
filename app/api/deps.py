@@ -16,6 +16,10 @@ import redis.asyncio as redis
 from app.core.cache import CacheClient
 from app.core.redis import get_redis
 
+from app.core.logging import user_id_ctx
+from app.core.logging import business_id_ctx
+from app.core.idempotency import IdempotencyGuard
+
 from app.services.product_service import ProductService
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
@@ -41,6 +45,7 @@ async def get_current_user(token: str = Depends(oauth2_scheme), db: AsyncSession
     user = await UserRepository(db).get_by_id(uuid.UUID(user_id))
     if user is None:
         raise credentials_error
+    user_id_ctx.set(str(user.id))
     return user
 
 async def get_current_business(
@@ -68,7 +73,7 @@ async def get_current_business(
             status_code=status.HTTP_404_NOT_FOUND,
             detail='Business not found'
         )
-    
+    business_id_ctx.set(str(business.id))
     return business
             
 async def get_cache_client(client: redis.Redis = Depends(get_redis)) -> CacheClient:
@@ -79,3 +84,7 @@ async def get_product_service(
     cache: CacheClient = Depends(get_cache_client),
 ) -> ProductService:
     return ProductService(db, cache)
+
+
+async def get_idempotency_guard(cache: CacheClient = Depends(get_cache_client)) -> IdempotencyGuard:
+    return IdempotencyGuard(cache)
