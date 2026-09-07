@@ -8,6 +8,8 @@ class Settings(BaseSettings):
     jwt_algorithm: str = 'HS256'
     access_token_expire_minutes: int = 30
     refresh_token_expire_days: int = 7
+    gemini_api_key: str
+    gemini_model: str = "gemini-3.1-flash-lite"
     
     
     model_config=SettingsConfigDict(env_file='.env',case_sensitive=False)
