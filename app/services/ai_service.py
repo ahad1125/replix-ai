@@ -336,8 +336,8 @@ class AIService:
         order = await self.order_repo.get_latest_active_order(business_id, customer.id)
         
         if order is None:
-            last_order = await self.order_repo.get_latest_order(business_id, customer.id)
-            if last_order is None:
+            order = await self.order_repo.get_latest_order(business_id, customer.id)
+            if order is None:
                 return ChatResponse(
                     reply="I couldn't find any orders for you.",
                     intent=Intent.track_order,

@@ -51,10 +51,35 @@ class OrderRepository:
             .limit(page_size)
         )
         
-        return list(result.scalars().all())
+        return list(result.scalars().all()), total
     
     async def update_status(self, order: Order, new_status: OrderStatus) -> Order:
         order.status = new_status
         await self.db.flush()
         await self.db.refresh(order)
         return order
+    
+    async def get_latest_active_order(self, business_id: uuid.UUID, customer_id: uuid.UUID):
+        
+        stmt = (
+            select(Order).where(
+                Order.business_id == business_id,
+                Order.customer_id == customer_id,
+                Order.status.not_in([OrderStatus.delivered, OrderStatus.cancelled]),
+            ).order_by(
+                Order.created_at.desc()
+            ).limit(1)
+        )
+        result = await self.db.execute(stmt)
+        return result.scalar_one_or_none()
+    
+    async def get_latest_order(self, business_id: uuid.UUID, customer_id: uuid.UUID):
+        stmt = (
+            select(Order).where(
+                Order.business_id == business_id,
+                Order.customer_id == customer_id
+            ).order_by(Order.created_at.desc())
+            .limit(1)
+        )
+        result = await self.db.execute(stmt)
+        return result.scalar_one_or_none()
