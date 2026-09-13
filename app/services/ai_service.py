@@ -3,36 +3,85 @@ import uuid
 import logging
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.integrations.ai.gemini_client import generate_structured
-from app.schemas.ai import IntentClassification, Intent, ChatResponse
+from app.schemas.ai import IntentClassification, Intent, ChatResponse, OrderExtraction, OrderModificationItem, OrderItemExtraction, OrderModificationExtraction
 from app.repositories.product_repository import ProductRepository
 from app.repositories.category_repository import CategoryRepository
 from app.core.exceptions import AppError
 
+from app.repositories.order_repository import OrderRepository
+from app.services.customer_service import CustomerService
+from app.services.order_service import OrderService
+
+from app.models.order import OrderStatus
+from decimal import Decimal
+
+from app.repositories.faq_repository import FAQRepository
+
 logger = logging.getLogger("app.ai")
 
-INTENT_SYSTEM_PROMPT = """ You are an intent classifier for a business's Whatsapp ordering assistant.
+INTENT_SYSTEM_PROMPT = """You are an intent classifier for a business's WhatsApp ordering assistant.
 Classify the customer's message into exactly one intent:
 
-- menu_query: asking what's on menu / what products are available in general
+- menu_query: asking what's on the menu / what products are available in general
 - product_question: asking about a SPECIFIC named product (price, description)
-- availability_check: asking if a SPECIFIC named productis in stock/available
+- availability_check: asking if a SPECIFIC named product is in stock/available
+- create_order: the customer wants to place a NEW order for one or more specific products with quantities
+- modify_order: the customer wants to change an order they already placed (add item, remove item, change quantity)
+- cancel_order: the customer wants to cancel an order they already placed
+- track_order: the customer is asking about the status/whereabouts of an order they already placed
 - faq: asking about business info (hours, delivery, payment methods)
-- unknown: anything that doesn't clearly fit above
+- unknown: anything that doesn't clearly fit the above
 
-If the message mentions a specific product by name, extract it into product_name.
+If the message mentions a specific product by name (for product_question or availability_check only),
+extract it into product_name. For create_order and modify_order, do NOT extract product_name here —
+those details are extracted separately by a dedicated step.
 
-Respond only in the given JSON schema.
+Respond only in the given JSON schema."""
 
+ORDER_EXTRACTION_SYSTEM_PROMPT = """You are extracting order details from a customer's message.
+The customer wants to place an order. Extract every distinct product they mentioned and how many
+of each they want. If no quantity is mentioned for an item, assume quantity 1.
+Respond only in the given JSON schema."""
 
-"""
+ORDER_MODIFICATION_SYSTEM_PROMPT = """You are extracting order modification requests from a customer's message.
+The customer wants to change an existing order. For each change, classify the action as one of:
+- add_item: customer wants to add a new product
+- remove_item: customer wants to remove a product entirely
+- change_quantity: customer wants to change how many of a product they already ordered
 
+Extract quantity only for add_item and change_quantity. Leave it null for remove_item.
+Respond only in the given JSON schema."""
+
+FAQ_MATCH_THRESHOLD = 0.3
+
+ACTIVE_STATUSES = [
+    OrderStatus.new,
+    OrderStatus.confirmed,
+    OrderStatus.preparing,
+    OrderStatus.ready,
+    OrderStatus.out_for_delivery
+]
+
+STATUS_DESCRIPTIONS = {
+    OrderStatus.new: "received and awaiting confirmation",
+    OrderStatus.confirmed: "confirmed and will be prepared soon",
+    OrderStatus.preparing: "being prepared",
+    OrderStatus.ready: "ready",
+    OrderStatus.out_for_delivery: "out for delivery"
+}
 
 class AIService:
     def __init__(self, db: AsyncSession):
         self.db = db
         self.product_repo = ProductRepository(db)
         self.category_repo = CategoryRepository(db)
+        self.order_repo = OrderRepository(db)
+        self.customer_service = CustomerService(db)
+        self.faq_repo = FAQRepository(db)
+        self.order_service = OrderService(db)
         
+        ## GEMINI CALLS
+                               
     async def _classify_intent(self, message: str) -> IntentClassification:
         raw = await generate_structured(
             system_instructions=INTENT_SYSTEM_PROMPT,
@@ -45,8 +94,35 @@ class AIService:
         except Exception:
             logger.exception(f"Failed to parse gemini intent response: {raw}")
             return IntentClassification(intent=Intent.unknown, product_name=None, confidence=0.0)
+    
+    async def _extract_order_items(self, message: str) -> OrderExtraction | None:
+        raw = await generate_structured(
+            system_instructions=ORDER_EXTRACTION_SYSTEM_PROMPT,
+            user_message=message,
+            response_schema=OrderExtraction,
+        )  
+        try:
+            return OrderExtraction.model_validate(json.loads(raw))
+        except Exception:
+            logger.exception(f"Failed to parse Gemini order extraction response: {raw}")
+            return None
         
-    async def handle_message(self, business_id: uuid.UUID, message: str) -> ChatResponse:
+    async def _extract_modification(self, message: str) -> OrderModificationExtraction | None:
+        raw = await generate_structured(
+            system_instructions=ORDER_MODIFICATION_SYSTEM_PROMPT,
+            user_message=message,
+            response_schema=OrderModificationExtraction,
+        )    
+        try:
+            return OrderModificationExtraction.model_validate(json.loads(raw))
+        except Exception:
+            logger.exception(f"Failed to parse Gemini order extraction response: {raw}")
+            return None
+        
+        
+## -------------------ROUTER / HANDLER-----------------------------
+        
+    async def handle_message(self, business_id: uuid.UUID, phone_number: str, message: str) -> ChatResponse:
         classification = await self._classify_intent(message)
         
         if classification.intent == Intent.menu_query:
@@ -58,13 +134,228 @@ class AIService:
         if classification.intent == Intent.availability_check:
             return await self._handle_availability_check(business_id, classification.product_name)
             
+        if classification.intent == Intent.create_order:
+            return await self._handle_create_order(business_id, phone_number, message)   
+        
+        if classification.intent == Intent.modify_order:
+            return await self._handle_modify_order(business_id, phone_number, message)
+        
+        if classification.intent == Intent.cancel_order:
+            return await self._handle_cancel_order(business_id, phone_number)
+        
+        if classification.intent == Intent.track_order:
+            return await self._handle_track_order(business_id, phone_number)
+        
+        if classification.intent == Intent.faq:
+            return await self._handle_faq(business_id, message)
+        
         return ChatResponse(
             reply="I'm not able to answer that yet, but I've noted your question for the business.",
             intent=classification.intent
         )
         
+    async def _handle_faq(self, business_id: uuid.UUID, message: str) -> ChatResponse:
+        faqs = await self.faq_repo.get_all_active(business_id)
+        if not faqs:
+            return ChatResponse(
+                reply="I dont have that information handy , a staff member will follow up with you",
+                intent=Intent.faq
+            )
+        best_faq, best_score = self._find_best_faq_match(message, faqs)
+        
+        if best_faq is None or best_score < FAQ_MATCH_THRESHOLD:
+            return ChatResponse(
+                reply="I'm not sure about that. I've noticed your question for the business.",
+                intent=Intent.faq
+            )
+        return ChatResponse(
+            reply=best_faq.answer,
+            intent=Intent.faq
+        )
+            
+        
+    def _find_best_faq_match(self, message: str, faqs: list ):
+        message_words = set(message.lower().split())
+        best_faq = None
+        best_score = 0.0
+        
+        for faq in faqs:
+            question_words = set(faq.question.lower().split())
+            if not question_words:
+                continue
+            overlap = message_words & question_words
+            union = message_words | question_words
+            score = len(overlap) / len(union) if union else 0.0
+            if score > best_score:
+                best_score = score
+                best_faq = faq
+                
+        return best_faq, best_score
+#-------------------CREATE ORDER-----------------------    
+ 
+    async def _handle_create_order(self, business_id: uuid.UUID, phone_number: str, message: str) -> ChatResponse:
+        extraction = await self._extract_order_items(message)
+        if extraction is None or not extraction.items:
+            return ChatResponse(
+                reply="Sorry, I couldn't understand what you'd like to order. Could you rephrase?",
+                intent=Intent.create_order
+            )
+            
+        resolved_items: list[dict] = []
+        unresolved_names: list[str] = []
+        
+        for items in extraction.items:
+            product = await self._find_product_by_name(business_id, items.product_name)
+            if product is None:
+                unresolved_names.append(items.product_name)
+                continue
+            resolved_items.append({"product_id": product.id, "quantity": items.quantity})
+            
+        if unresolved_names:
+            names = ", ".join(unresolved_names)
+            return ChatResponse(
+                reply=f"Sorry, we don't have the following on our menu: {names}. "
+                    f"Could you check the item name and try again?",
+                intent=Intent.create_order
+            )
+                
+        customer = await self.customer_service.get_or_create_by_phone(business_id, phone_number)
+        
+        
+        try:
+            order = await self.order_service.create_order(
+                business_id=business_id,
+                customer_id=customer.id,
+                items=resolved_items,
+                delivery_address=None,
+                delivery_fee=Decimal("0"),
+                discount=Decimal("0"),
+                tax=Decimal("0"),
+            )
+        except AppError as e:
+            return ChatResponse(
+                reply=f"Sorry, I could not place your order : {e.message}",
+                intent=Intent.create_order
+            )
+            
+        item_summary = ", ".join(f"{i.quantity}x {i.product_name}" for i in extraction.items)
+        reply = f"Your order for {item_summary} has been placed! Total: Rs. {order.total}"
+        
+        return ChatResponse(
+            reply=reply,
+            intent=Intent.create_order, 
+            order_id=str(order.id),
+        )
+            
+    async def _handle_modify_order(self, business_id: uuid.UUID, phone_number: str, message: str) -> ChatResponse:
+        customer = await self.customer_service.get_or_create_by_phone(business_id, phone_number)
+        order = await self.order_repo.get_latest_active_order(business_id, customer.id)
+        
+        if order is None:
+            return ChatResponse(
+                reply="I couldn't find an active order for you to modify",
+                intent=Intent.modify_order,
+            )
+        extraction = await self._extract_modification(message)
+        if extraction is None or not extraction.modifications:
+            return ChatResponse(
+                reply="Sorry, I couln't understand what you'd like to change. Could you rephrase?",
+                intent=Intent.modify_order,
+            )
+        resolved_mods: list[dict] = []
+        unresolved_names: list[str] = []
+        
+        for mod in extraction.modifications:
+            product = await self._find_product_by_name(business_id, mod.product_name)
+            if product is None:
+                unresolved_names.append(mod.product_name)
+                continue
+            resolved_mods.append({
+                "action": mod.action,
+                "product_id": product.id,
+                "quantity": mod.quantity,
+            })
+            
+        if unresolved_names:
+            names = ", ".join(unresolved_names)
+            return ChatResponse(
+                reply=f"Sorry, we don't have: {names}.Could you check the item name?",
+                intent=Intent.modify_order,
+            )
+        
+        try:
+            updated_order = await self.order_service.update_order_items(
+                order_id=order.id,
+                business_id=business_id,
+                modifications=resolved_mods,
+            )
+        except AppError as e:
+            return ChatResponse(
+                reply=f"Sorry, I couldn't update your order: {e.message}",
+                intent=Intent.modify_order,
+            )
+        
+        return ChatResponse(
+            reply=f"Your order has been updated. New total: Rs. {updated_order.total}",
+            intent=Intent.modify_order,
+            order_id=str(updated_order.id),
+        )
+            
+#----------------CANCEL ORDER-------------------------
+
+    async def _handle_cancel_order(self,  business_id: uuid.UUID, phone_number: str):
+        customer = await self.customer_service.get_or_create_by_phone(business_id, phone_number)
+        order = await self.order_repo.get_latest_active_order(business_id, customer.id)
+        
+        if order is None:
+            return ChatResponse(
+                reply="I couldn't find an active order to cancel.",
+                intent=Intent.cancel_order,
+            )           
+            
+        try:
+            cancelled = await self.order_service.update_status(
+                business_id=business_id,
+                order_id=order.id,
+                new_status=OrderStatus.cancelled
+            ) 
+        except AppError as e:
+            return ChatResponse(
+                reply=f"Sorry, I can't cancel that order: {e.message}",
+                intent=Intent.cancel_order
+            )
+        
+        return ChatResponse(
+            reply=f"Order #{cancelled.id} has been cancelled",
+            intent=Intent.cancel_order,
+            order_id=str(cancelled.id),
+        )
+        
+    async def _handle_track_order(self, business_id: uuid.UUID, phone_number: str) -> ChatResponse:
+        customer = await self.customer_service.get_or_create_by_phone(business_id, phone_number)
+        order = await self.order_repo.get_latest_active_order(business_id, customer.id)
+        
+        if order is None:
+            last_order = await self.order_repo.get_latest_order(business_id, customer.id)
+            if last_order is None:
+                return ChatResponse(
+                    reply="I couldn't find any orders for you.",
+                    intent=Intent.track_order,
+                )
+                
+        reply = f"Your order #{order.id} is {STATUS_DESCRIPTIONS.get(order.status.value, order.status.value)}"
+
+        return ChatResponse(
+            reply=reply,
+            intent=Intent.track_order,
+            order_id=str(order.id)
+        )
+        
+    
+            
+            
     async def _handle_menu_query(self, business_id: uuid.UUID) -> ChatResponse:
-        products, _ =await self.product_repo.list_for_business(business_id, page=1, page_size=50)
+        products, _ = await self.product_repo.list_for_business(business_id, page=1, page_size=50)
         available = [p for p in products if p.is_available]
         
         if not available:

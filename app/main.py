@@ -4,7 +4,7 @@ from app.core.exceptions import AppError
 from fastapi.responses import JSONResponse
 from app.api.v1 import (
     auth, businesses, products, categories, customers, orders, health, websocket,
-    notifications,ai
+    notifications, ai, faqs
     )
 from app.core.logging import setup_logging
 from app.core.middleware import RequestContextMiddleware
@@ -38,3 +38,5 @@ app.include_router(websocket.router, tags=["websocket"])
 app.include_router(notifications.router, prefix="/api/v1/notifications", tags=["notifications"])
 
 app.include_router(ai.router, prefix="/api/v1/ai" , tags=["ai"])
+
+app.include_router(faqs.router, prefix="/api/v1/faqs", tags=["faqs"])
