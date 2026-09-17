@@ -8,6 +8,8 @@ from app.repositories.product_repository import ProductRepository
 from app.repositories.category_repository import CategoryRepository
 from app.core.exceptions import AppError
 
+from google.genai.errors import ClientError
+
 from app.repositories.order_repository import OrderRepository
 from app.services.customer_service import CustomerService
 from app.services.order_service import OrderService
@@ -83,11 +85,20 @@ class AIService:
         ## GEMINI CALLS
                                
     async def _classify_intent(self, message: str) -> IntentClassification:
-        raw = await generate_structured(
+        
+        
+        try:
+            raw = await generate_structured(
             system_instructions=INTENT_SYSTEM_PROMPT,
             user_message=message,
             response_schema=IntentClassification,
         )
+        except ClientError as e:
+            if "RESOURCE_EXHAUSTED" in str(e) or "429" in str(e):
+                logger.warning("Gemini quota exhausted during intent classification")
+                return IntentClassification(intent=Intent.unknown, product_name=None, confidence=0.0)
+            logger.exception("Gemini API error during intent classification")
+            return IntentClassification(intent=Intent.unknown, product_name=None, confidence=0.0)
         try:
             data = json.loads(raw)
             return IntentClassification.model_validate(data)
@@ -96,11 +107,16 @@ class AIService:
             return IntentClassification(intent=Intent.unknown, product_name=None, confidence=0.0)
     
     async def _extract_order_items(self, message: str) -> OrderExtraction | None:
-        raw = await generate_structured(
+        
+        try:
+            raw = await generate_structured(
             system_instructions=ORDER_EXTRACTION_SYSTEM_PROMPT,
             user_message=message,
             response_schema=OrderExtraction,
-        )  
+        ) 
+        except ClientError:
+            logger.warning("Gemini call failed during extraction (quota or API error)")
+             
         try:
             return OrderExtraction.model_validate(json.loads(raw))
         except Exception:
@@ -108,11 +124,16 @@ class AIService:
             return None
         
     async def _extract_modification(self, message: str) -> OrderModificationExtraction | None:
-        raw = await generate_structured(
+            
+        try:    
+            raw = await generate_structured(
             system_instructions=ORDER_MODIFICATION_SYSTEM_PROMPT,
             user_message=message,
             response_schema=OrderModificationExtraction,
-        )    
+        )   
+        except ClientError:
+            logger.warning("Gemini call failed during order modification")
+             
         try:
             return OrderModificationExtraction.model_validate(json.loads(raw))
         except Exception:

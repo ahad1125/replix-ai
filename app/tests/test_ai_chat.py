@@ -9,6 +9,10 @@ def unique_email(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex[:8]}@test.com"
 
 
+def unique_phone() -> str:
+    return f"03{uuid.uuid4().int % 10**9:09d}"
+
+
 async def setup_business_with_products(client: httpx.AsyncClient, label: str):
     email = unique_email(label)
     await client.post("/auth/register", json={
@@ -48,13 +52,16 @@ async def setup_business_with_products(client: httpx.AsyncClient, label: str):
 async def test_menu_query_returns_real_products():
     async with httpx.AsyncClient(base_url=BASE_URL, timeout=30.0) as client:
         headers, products = await setup_business_with_products(client, "AiMenuBiz")
+        phone = unique_phone()
 
-        r = await client.post("/ai/chat", json={"message": "What's on your menu?"}, headers=headers)
+        r = await client.post("/ai/chat", json={
+            "message": "What's on your menu?",
+            "phone_number": phone,
+        }, headers=headers)
         assert r.status_code == 200, r.text
         body = r.json()
 
         assert body["intent"] == "menu_query", f"Expected menu_query, got {body['intent']}"
-        # Every available product's name should appear in the reply
         assert "Zinger Burger" in body["reply"]
         assert "450" in body["reply"]
 
@@ -65,8 +72,12 @@ async def test_menu_query_returns_real_products():
 async def test_product_question_returns_real_price():
     async with httpx.AsyncClient(base_url=BASE_URL, timeout=30.0) as client:
         headers, products = await setup_business_with_products(client, "AiPriceBiz")
+        phone = unique_phone()
 
-        r = await client.post("/ai/chat", json={"message": "How much is the Zinger Burger?"}, headers=headers)
+        r = await client.post("/ai/chat", json={
+            "message": "How much is the Zinger Burger?",
+            "phone_number": phone,
+        }, headers=headers)
         assert r.status_code == 200, r.text
         body = r.json()
 
@@ -80,13 +91,16 @@ async def test_product_question_returns_real_price():
 async def test_availability_check_unavailable_product():
     async with httpx.AsyncClient(base_url=BASE_URL, timeout=30.0) as client:
         headers, products = await setup_business_with_products(client, "AiAvailBiz")
+        phone = unique_phone()
 
-        r = await client.post("/ai/chat", json={"message": "Is the Seasonal Shake available?"}, headers=headers)
+        r = await client.post("/ai/chat", json={
+            "message": "Is the Seasonal Shake available?",
+            "phone_number": phone,
+        }, headers=headers)
         assert r.status_code == 200, r.text
         body = r.json()
 
         assert body["intent"] == "availability_check", f"Expected availability_check, got {body['intent']}"
-        # Should indicate unavailability — check for common negative phrasing
         reply_lower = body["reply"].lower()
         assert any(word in reply_lower for word in ["not available", "unavailable", "sorry", "don't have", "out of stock"]), \
             f"Expected an unavailability message, got: {body['reply']}"
@@ -98,8 +112,12 @@ async def test_availability_check_unavailable_product():
 async def test_availability_check_available_product():
     async with httpx.AsyncClient(base_url=BASE_URL, timeout=30.0) as client:
         headers, products = await setup_business_with_products(client, "AiAvailBiz2")
+        phone = unique_phone()
 
-        r = await client.post("/ai/chat", json={"message": "Is the Large Fries in stock?"}, headers=headers)
+        r = await client.post("/ai/chat", json={
+            "message": "Is the Large Fries in stock?",
+            "phone_number": phone,
+        }, headers=headers)
         assert r.status_code == 200, r.text
         body = r.json()
 
@@ -114,20 +132,19 @@ async def test_availability_check_available_product():
 async def test_hallucination_prevention_nonexistent_product():
     async with httpx.AsyncClient(base_url=BASE_URL, timeout=30.0) as client:
         headers, products = await setup_business_with_products(client, "AiHallucBiz")
+        phone = unique_phone()
 
         r = await client.post("/ai/chat", json={
-            "message": "How much is the Dragon Fire Pizza?"  # doesn't exist in the seeded menu
+            "message": "How much is the Dragon Fire Pizza?",  # doesn't exist in the seeded menu
+            "phone_number": phone,
         }, headers=headers)
         assert r.status_code == 200, r.text
         body = r.json()
 
-        # Critical check: the AI must NOT invent a price for a nonexistent product
         reply_lower = body["reply"].lower()
         assert any(word in reply_lower for word in ["don't have", "not available", "sorry", "no such"]), \
             f"Expected a 'we don't have this' response, got a possibly hallucinated reply: {body['reply']}"
 
-        # Extra safety: none of the real seeded prices should coincidentally appear
-        # as if attributed to the fake product (weak check, but a useful sanity net)
         print(f"\n✅ AI correctly declined to hallucinate info for a nonexistent product.\nReply: {body['reply']}")
 
 
@@ -154,8 +171,13 @@ async def test_ai_chat_tenant_isolation():
         assert r.status_code == 201, r.text
         headers_b["X-Business-Id"] = r.json()["id"]
 
+        phone_b = unique_phone()
+
         # Business B asks about a product that only exists in Business A
-        r = await client.post("/ai/chat", json={"message": "How much is the Zinger Burger?"}, headers=headers_b)
+        r = await client.post("/ai/chat", json={
+            "message": "How much is the Zinger Burger?",
+            "phone_number": phone_b,
+        }, headers=headers_b)
         assert r.status_code == 200, r.text
         body = r.json()
 
