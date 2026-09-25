@@ -11,6 +11,13 @@ class Settings(BaseSettings):
     gemini_api_key: str
     gemini_model: str = "gemini-3.1-flash-lite"
     
+    whatsapp_access_token: str
+    whatsapp_phone_number_id: str
+    whatsapp_business_account_id: str
+    whatsapp_app_secret: str
+    whatsapp_verify_token: str
+    
+    
     
     model_config=SettingsConfigDict(env_file='.env',case_sensitive=False)
     
