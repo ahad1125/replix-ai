@@ -44,6 +44,7 @@ class ChatResponse(BaseModel):
     reply: str
     intent: Intent
     order_id: str | None = None
+    buttons: list[dict] | None = None
     
 class OrderItemExtraction(BaseModel):
     product_name: str = Field(description="The name of the product the customer wants to order")

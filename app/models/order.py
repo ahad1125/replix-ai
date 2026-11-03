@@ -6,18 +6,18 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base
 
 class OrderStatus(str, enum.Enum):
-    new = 'NEW'
-    confirmed = 'CONFIRMED'
-    preparing = 'PREPARING'
-    ready = 'READY'
-    out_for_delivery = 'OUT_FOR_DELIVERY'
-    delivered = 'DELIVERED'
-    cancelled = 'CANCELLED'
+    new = 'new'
+    confirmed = 'confirmed'
+    preparing = 'preparing'
+    ready = 'ready'
+    out_for_delivery = 'out_for_delivery'
+    delivered = 'delivered'
+    cancelled = 'cancelled'
     
 class PaymentStatus(str, enum.Enum):
-    pending = 'PENDING'
-    paid = 'PAID'
-    failed = 'FAILED'
+    pending = 'pending'
+    paid = 'paid'
+    failed = 'failed'
     
 class Order(Base):
     __tablename__='orders'

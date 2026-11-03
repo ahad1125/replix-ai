@@ -11,7 +11,9 @@ from app.core.exceptions import AppError
 from app.services.notification_service import NotificationService
 from app.models.notifications import NotificationType
 
-VALID_TRANSACTIONS: dict[OrderStatus, set[OrderStatus]]={
+
+
+VALID_TRANSITIONS: dict[OrderStatus, set[OrderStatus]]={
     OrderStatus.new: {OrderStatus.confirmed, OrderStatus.cancelled},
     OrderStatus.confirmed: {OrderStatus.preparing, OrderStatus.cancelled},
     OrderStatus.preparing: {OrderStatus.ready, OrderStatus.cancelled},
@@ -117,7 +119,7 @@ class OrderService:
     async def update_status(self, business_id: uuid.UUID, order_id: uuid.UUID, new_status: OrderStatus) -> Order:
         order = await self.get_order(business_id, order_id)
         
-        allowed_next = VALID_TRANSACTIONS.get(order.status, set())
+        allowed_next = VALID_TRANSITIONS.get(order.status, set())
         if new_status not in allowed_next:
             raise AppError(f"Cannot transition from {order.status.value} to {new_status.value}",status_code=status.HTTP_409_CONFLICT)
         
@@ -129,7 +131,29 @@ class OrderService:
         
         updated = await self.order_repo.update_status(order, new_status)
         await self.db.commit()
+        # 
+        # return updated
+        
+        customer = await self.customer_repo.get_by_id(business_id, order.customer_id)
+        from app.tasks.whatsapp_tasks import send_whatsapp_message_task
+        if customer and customer.phone_number:
+            short_ref = str(order.id).split("-")[-1][-6:].upper()
+            status_text = {
+                OrderStatus.confirmed: "confirmed and being prepared soon",
+                OrderStatus.preparing: "currently being prepared 👨‍🍳",
+                OrderStatus.ready: "ready for pickup / handover 🛍️",
+                OrderStatus.out_for_delivery: "out for delivery 🛵",
+                OrderStatus.delivered: "delivered! Thank you for ordering with us 🎉",
+                OrderStatus.cancelled: "cancelled ❌",
+            }.get(new_status, new_status.value)
+            
+            send_whatsapp_message_task.delay(
+                customer.phone_number,
+                f"Update on your order #{short_ref}: It is {status_text}."
+            )
+        
         return updated
+            
     
     async def update_order_items(self, business_id: uuid.UUID, order_id: uuid.UUID, modifications: list[dict]) -> Order:
         order = await self.get_order(business_id, order_id)
@@ -220,7 +244,7 @@ class OrderService:
         order.total = order.subtotal + order.tax + order.delivery_fee - order.discount
         
         await self.db.commit()
-        await self.db.refresh(order)
+        await self.db.refresh(order ,attribute_names=["items"])
         
         for product_name, remaining in low_stock_products:
             await self.notification_service.notify_owners_and_managers(

@@ -10,6 +10,9 @@ from app.core.exceptions import AppError
 
 from google.genai.errors import ClientError
 
+from app.models.notifications import NotificationType
+from app.services.notification_service import NotificationService
+
 from app.repositories.order_repository import OrderRepository
 from app.services.customer_service import CustomerService
 from app.services.order_service import OrderService
@@ -55,6 +58,8 @@ Extract quantity only for add_item and change_quantity. Leave it null for remove
 Respond only in the given JSON schema."""
 
 FAQ_MATCH_THRESHOLD = 0.3
+
+PRODUCT_MATCH_THRESHOLD = 0.4
 
 ACTIVE_STATUSES = [
     OrderStatus.new,
@@ -116,6 +121,7 @@ class AIService:
         ) 
         except ClientError:
             logger.warning("Gemini call failed during extraction (quota or API error)")
+            return None
              
         try:
             return OrderExtraction.model_validate(json.loads(raw))
@@ -133,6 +139,7 @@ class AIService:
         )   
         except ClientError:
             logger.warning("Gemini call failed during order modification")
+            return None
              
         try:
             return OrderModificationExtraction.model_validate(json.loads(raw))
@@ -162,7 +169,7 @@ class AIService:
             return await self._handle_modify_order(business_id, phone_number, message)
         
         if classification.intent == Intent.cancel_order:
-            return await self._handle_cancel_order(business_id, phone_number)
+            return await self._handle_cancel_order(business_id, phone_number, message)
         
         if classification.intent == Intent.track_order:
             return await self._handle_track_order(business_id, phone_number)
@@ -177,22 +184,42 @@ class AIService:
         
     async def _handle_faq(self, business_id: uuid.UUID, message: str) -> ChatResponse:
         faqs = await self.faq_repo.get_all_active(business_id)
-        if not faqs:
-            return ChatResponse(
-                reply="I dont have that information handy , a staff member will follow up with you",
-                intent=Intent.faq
-            )
-        best_faq, best_score = self._find_best_faq_match(message, faqs)
         
-        if best_faq is None or best_score < FAQ_MATCH_THRESHOLD:
+        best_faq = None
+        best_score = 0.0
+        
+        if faqs:
+            best_faq, best_score = self._find_best_faq_match(message, faqs)
+            
+        
+        
+        # if not faqs:
+        #     return ChatResponse(
+        #         reply="I dont have that information handy , a staff member will follow up with you",
+        #         intent=Intent.faq
+        #     )
+        # best_faq, best_score = self._find_best_faq_match(message, faqs)
+        
+        if best_faq is not None and best_score >= FAQ_MATCH_THRESHOLD:
             return ChatResponse(
-                reply="I'm not sure about that. I've noticed your question for the business.",
+                reply=best_faq.answer,
                 intent=Intent.faq
             )
+            
+            
+        
+        notification_service = NotificationService(self.db) 
+        await notification_service.notify_owners_and_managers(business_id=business_id, type=NotificationType.ai_processing_failed,
+                                                              title="Unanswered Customer Question",
+                                                              message=f"A customer asked: {message} - no FAQ was found.")
+        
         return ChatResponse(
-            reply=best_faq.answer,
-            intent=Intent.faq
+            reply="I don't have that information handy. I've let the team know and someone will follow up with you shortly.",
+            intent=Intent.faq,
         )
+
+        
+        
             
         
     def _find_best_faq_match(self, message: str, faqs: list ):
@@ -224,6 +251,7 @@ class AIService:
             
         resolved_items: list[dict] = []
         unresolved_names: list[str] = []
+        matched_summaries: list[str] = []
         
         for items in extraction.items:
             product = await self._find_product_by_name(business_id, items.product_name)
@@ -231,6 +259,7 @@ class AIService:
                 unresolved_names.append(items.product_name)
                 continue
             resolved_items.append({"product_id": product.id, "quantity": items.quantity})
+            matched_summaries.append(f"{items.quantity}x {product.name}")
             
         if unresolved_names:
             names = ", ".join(unresolved_names)
@@ -241,7 +270,6 @@ class AIService:
             )
                 
         customer = await self.customer_service.get_or_create_by_phone(business_id, phone_number)
-        
         
         try:
             order = await self.order_service.create_order(
@@ -259,15 +287,19 @@ class AIService:
                 intent=Intent.create_order
             )
             
-        item_summary = ", ".join(f"{i.quantity}x {i.product_name}" for i in extraction.items)
+        item_summary = ", ".join(matched_summaries)
         reply = f"Your order for {item_summary} has been placed! Total: Rs. {order.total}"
         
         return ChatResponse(
             reply=reply,
             intent=Intent.create_order, 
             order_id=str(order.id),
+            buttons=[
+                {"id": "track_order", "title": "Track Order"},
+                {"id": "cancel_order", "title": "Cancel Order"}
+            ]
         )
-            
+
     async def _handle_modify_order(self, business_id: uuid.UUID, phone_number: str, message: str) -> ChatResponse:
         customer = await self.customer_service.get_or_create_by_phone(business_id, phone_number)
         order = await self.order_repo.get_latest_active_order(business_id, customer.id)
@@ -316,6 +348,16 @@ class AIService:
                 intent=Intent.modify_order,
             )
         
+        
+                
+        item_lines = ", ".join(f"{item.quantity}x {item.product_name}" for item in updated_order.items)
+        return ChatResponse(
+            reply=f"Your order has been updated. Current order: {item_lines}. New total: Rs. {updated_order.total}",
+            intent=Intent.modify_order,
+            order_id=str(updated_order.id),
+        )
+
+        
         return ChatResponse(
             reply=f"Your order has been updated. New total: Rs. {updated_order.total}",
             intent=Intent.modify_order,
@@ -324,32 +366,64 @@ class AIService:
             
 #----------------CANCEL ORDER-------------------------
 
-    async def _handle_cancel_order(self,  business_id: uuid.UUID, phone_number: str):
+    async def _handle_cancel_order(self, business_id: uuid.UUID, phone_number: str, message: str = "") -> ChatResponse:
         customer = await self.customer_service.get_or_create_by_phone(business_id, phone_number)
-        order = await self.order_repo.get_latest_active_order(business_id, customer.id)
+        active_orders = await self.order_repo.get_all_active_orders(business_id, customer.id)
         
-        if order is None:
+        if not active_orders:
             return ChatResponse(
-                reply="I couldn't find an active order to cancel.",
+                reply="I couldn't find any active orders to cancel.",
                 intent=Intent.cancel_order,
-            )           
-            
-        try:
-            cancelled = await self.order_service.update_status(
-                business_id=business_id,
-                order_id=order.id,
-                new_status=OrderStatus.cancelled
-            ) 
-        except AppError as e:
-            return ChatResponse(
-                reply=f"Sorry, I can't cancel that order: {e.message}",
-                intent=Intent.cancel_order
             )
+            
+        target_order = None
+        message_upper = message.upper()
         
+        for order in active_orders:
+            short_ref = self._short_order_ref(order.id)
+            if short_ref in message_upper:
+                target_order = order
+                break
+                
+        if target_order or len(active_orders) == 1:
+            order_to_cancel = target_order or active_orders[0]
+            try:
+                cancelled = await self.order_service.update_status(
+                    business_id=business_id,
+                    order_id=order_to_cancel.id,
+                    new_status=OrderStatus.cancelled
+                )
+                short_ref = self._short_order_ref(cancelled.id)
+                remaining_active = len(active_orders) - 1
+                if remaining_active > 0:
+                    reply = f"Order #{short_ref} has been cancelled. You have {remaining_active} more active order(s)."
+                else:
+                    reply = f"Order #{short_ref} has been cancelled."
+                    
+                return ChatResponse(
+                    reply=reply,
+                    intent=Intent.cancel_order,
+                    order_id=str(cancelled.id),
+                )
+            except AppError as e:
+                return ChatResponse(
+                    reply=f"Sorry, I couldn't cancel order #{self._short_order_ref(order_to_cancel.id)}: {e.message}",
+                    intent=Intent.cancel_order,
+                )
+                
+        buttons = [
+            {
+                "id": f"cancel_{self._short_order_ref(o.id)}",
+                "title": f"Cancel #{self._short_order_ref(o.id)}"
+            }
+            for o in active_orders[:3]
+        ]
+        
+        refs_str = ", ".join(f"#{self._short_order_ref(o.id)}" for o in active_orders)
         return ChatResponse(
-            reply=f"Order #{cancelled.id} has been cancelled",
+            reply=f"You have {len(active_orders)} active orders ({refs_str}). Which one would you like to cancel?",
             intent=Intent.cancel_order,
-            order_id=str(cancelled.id),
+            buttons=buttons
         )
         
     async def _handle_track_order(self, business_id: uuid.UUID, phone_number: str) -> ChatResponse:
@@ -358,13 +432,31 @@ class AIService:
         
         if order is None:
             order = await self.order_repo.get_latest_order(business_id, customer.id)
+            
             if order is None:
                 return ChatResponse(
                     reply="I couldn't find any orders for you.",
                     intent=Intent.track_order,
                 )
+            if order.status == OrderStatus.cancelled:
+                return ChatResponse(
+                    reply = f"Your latest order #{self._short_order_ref(order.id)} was cancelled",
+                    intent=Intent.track_order,
+                    order_id=str(order.id)
+                )
+            if order.status == OrderStatus.delivered:
+                return ChatResponse(
+                    reply=f"Your latest order #{self._short_order_ref(order.id)} has been delivered.",
+                    intent=Intent.track_order,
+                    order_id=str(order.id),
+                )
+        
+        status_desc = STATUS_DESCRIPTIONS.get(order.status, order.status.value)
+        
                 
-        reply = f"Your order #{order.id} is {STATUS_DESCRIPTIONS.get(order.status.value, order.status.value)}"
+                
+                
+        reply = f"Your order #{self._short_order_ref(order.id)} is {status_desc}"
 
         return ChatResponse(
             reply=reply,
@@ -416,15 +508,41 @@ class AIService:
         
     async def _find_product_by_name(self, business_id: uuid.UUID, name: str):
         products, _ = await self.product_repo.list_for_business(business_id, page=1, page_size=100)
-        
         name_lower = name.lower().strip()
         
+        # 1. Exact match first
         for p in products:
             if p.name.lower() == name_lower:
                 return p
             
+        # 2. Singular stem match (only if ending in 's' and length > 3, e.g., "cheeseburgers" -> "cheeseburger")
+        singular = name_lower[:-1] if (name_lower.endswith("s") and len(name_lower) > 3) else name_lower
         for p in products:
-            if name_lower in p.name.lower() or p.name.lower() in name_lower:
+            p_lower = p.name.lower()
+            if name_lower in p_lower or p_lower in name_lower or singular in p_lower:
                 return p
             
-        return None    
+        # 3. Word-overlap fallback
+        name_words = set(singular.split())
+        best_product = None
+        best_score = 0.0
+        
+        for p in products:
+            product_words = set(p.name.lower().split())
+            if not product_words:
+                continue
+            overlap = name_words & product_words
+            union = name_words | product_words
+            score = len(overlap) / len(union) if union else 0.0
+            if score > best_score:
+                best_score = score
+                best_product = p
+        
+        if best_score >= PRODUCT_MATCH_THRESHOLD:
+            return best_product
+            
+        return None
+
+    
+    def _short_order_ref(self, order_id) -> str:
+        return str(order_id).split("-")[-1][-6:].upper()

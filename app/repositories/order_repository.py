@@ -59,7 +59,7 @@ class OrderRepository:
         await self.db.refresh(order)
         return order
     
-    async def get_latest_active_order(self, business_id: uuid.UUID, customer_id: uuid.UUID):
+    async def get_latest_active_order(self, business_id: uuid.UUID, customer_id: uuid.UUID) -> Order:
         
         stmt = (
             select(Order).where(
@@ -83,3 +83,19 @@ class OrderRepository:
         )
         result = await self.db.execute(stmt)
         return result.scalar_one_or_none()
+    
+    async def get_all_active_orders(self, business_id: uuid.UUID, customer_id: uuid.UUID) -> list[Order]:
+        smtm = (
+            select(Order).where(
+                Order.business_id == business_id,
+                Order.customer_id == customer_id,
+                Order.status.not_in([OrderStatus.delivered, OrderStatus.cancelled])
+                
+            ).order_by(Order.created_at.desc())
+            
+            
+        )
+        
+        result = await self.db.execute(smtm)
+        return list(result.scalars().all())
+        

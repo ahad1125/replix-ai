@@ -23,6 +23,8 @@ from app.models.product_categories import ProductCategory
 from app.models.customer import Customer
 from app.models.order import Order
 from app.models.order_item import OrderItem
+from app.models.notifications import Notification
+from app.models.faq import FAQ
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

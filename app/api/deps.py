@@ -4,6 +4,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from jose import JWTError
 import uuid
 
+from app.services.faq_service import FAQService
+
 from app.db.session import AsyncSessionLocal
 from app.core.security import decode_token
 from app.repositories.user_repository import UserRepository
@@ -88,3 +90,6 @@ async def get_product_service(
 
 async def get_idempotency_guard(cache: CacheClient = Depends(get_cache_client)) -> IdempotencyGuard:
     return IdempotencyGuard(cache)
+
+async def get_faq_service(db: AsyncSession = Depends(get_db) ) -> FAQService:
+    return FAQService(db)

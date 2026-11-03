@@ -7,7 +7,7 @@ from app.services.auth_service import AuthService
 
 from app.core.rate_limiter import rate_limit
 
-MAX_REQUEST = 5
+MAX_REQUEST = 20
 WINDOW_SECONDS = 60
 
 

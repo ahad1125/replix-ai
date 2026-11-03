@@ -12,6 +12,10 @@ from app.services.customer_service import CustomerService
 from app.services.ai_service import AIService
 from app.tasks.whatsapp_tasks import send_whatsapp_message_task
 
+
+from app.repositories.order_repository import OrderRepository
+from app.repositories.customer_repository import CustomerRepository
+
 from app.core.config import settings
 
 logger = logging.getLogger("app.webhooks.whatsapp")
@@ -32,14 +36,14 @@ async def verify_whatsapp_webhook(
     logger.warning("Whatsapp webhook verification failed: token mismatch")
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Verification failed")
 
+from app.tasks.whatsapp_tasks import process_whatsapp_incoming_message_task
 
 
 @router.post("/whatsapp")
 async def receive_whatsapp_webhook(
     request: Request,
-    x_hub_signature_256: str | None = Header(default=None, alias="X-Hub-Signature-256"),
-    db: AsyncSession = Depends(get_db),
-    guard: IdempotencyGuard = Depends(get_idempotency_guard),
+    x_hub_signature_256: str | None = Header(default=None, alias = "X-Hub-Signature-256"),
+    db: AsyncSession = Depends(get_db)
 ):
     raw_body = await request.body()
     
@@ -49,12 +53,11 @@ async def receive_whatsapp_webhook(
     
     payload = json.loads(raw_body)
     
-    try:
+    try: 
         entry = payload["entry"][0]
         change = entry["changes"][0]
         value = change["value"]
     except (KeyError, IndexError):
-        
         logger.warning(f"Unexpected whatsapp webhook payload shape: {payload}")
         return {"status": "ignored"}
     
@@ -65,16 +68,12 @@ async def receive_whatsapp_webhook(
     incoming_phone_number_id = value["metadata"]["phone_number_id"]
     message = messages[0]
     message_id = message["id"]
-    customer_phone = message["from"]
-    
-    if message.get("type") != "text":
-        logger.info(f"Ingoring non-text Whatsapp messafe type: {message.get("type")}")
-        return {"status": "ignored"}
-    
-    text = message["text"]["body"]
+    customer_phone = messages["from"]
     
     result = await db.execute(
-        select(Business).where(Business.whatsapp_phone_number_id == incoming_phone_number_id)
+        select(Business).where(
+            Business.whatsapp_phone_number_id == incoming_phone_number_id
+        )
     )
     business = result.scalar_one_or_none()
     
@@ -82,18 +81,13 @@ async def receive_whatsapp_webhook(
         logger.warning(f"No business found for Whatsapp phone_number_id: {incoming_phone_number_id}")
         return {"status": "ignored"}
     
-    
-    async def process_message():
-        customer_service = CustomerService(db)
-        await customer_service.get_or_create_by_phone(business.id, customer_phone)
-        
-        ai_service = AIService(db)
-        response = await ai_service.handle_message(business.id, customer_phone, text)
-        
-        send_whatsapp_message_task.delay(customer_phone, response.reply)
-        return {"handled": True}
-    
-    await guard.run_once(key=f"whatsapp:message:{message_id}",operation=process_message)
-    
+    process_whatsapp_incoming_message_task.delay(
+        business_id_str=str(business.id),
+        customer_phone=customer_phone,
+        message_id=message_id,
+        msg_type=message.get("type", "unknown"),
+        message_data=message,
+    )
     
     return {"status": "received"}
+
