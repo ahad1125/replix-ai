@@ -2,10 +2,20 @@ from celery import Celery
 from celery.schedules import crontab
 from app.core.config import settings
 
+
+def _celery_redis_url(url: str) -> str:
+    if url.startswith("rediss://") and "ssl_cert_reqs=" not in url:
+        sep = "&" if "?" in url else "?"
+        return f"{url}{sep}ssl_cert_reqs=CERT_REQUIRED"
+    return url
+
+
+_redis_url = _celery_redis_url(settings.redis_url)
+
 celery_app = Celery(
     "replix",
-    broker=settings.redis_url,
-    backend=settings.redis_url,
+    broker=_redis_url,
+    backend=_redis_url,
 )
 
 celery_app.conf.update(
