@@ -18,13 +18,19 @@ from app.db.base import Base
 from app.models.user import User
 from app.models.business import Business
 from app.models.business_membership import BusinessMembership
-from app.models.product import Product
+from app.models.product import Product, ProductVariant
 from app.models.product_categories import ProductCategory
-from app.models.customer import Customer
-from app.models.order import Order
+from app.models.customer import Customer, CustomerAddress
+from app.models.order import Order, BusinessOrderCounter, OrderEvent
 from app.models.order_item import OrderItem
-from app.models.notifications import Notification
+from app.models.notifications import Notification, NotificationPreference
 from app.models.faq import FAQ
+
+from app.models.refresh_token import RefreshToken
+from app.models.conversation import Conversation
+from app.models.message import Message
+from app.models.businness_setting import BusinessSetting
+from app.models.audit_log import AuditLog
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
@@ -37,7 +43,9 @@ if config.config_file_name is not None:
     
     
     
-config.set_main_option('sqlalchemy.url',settings.database_url.replace("+asyncpg",""))
+config.set_main_option(
+    'sqlalchemy.url',
+    settings.database_url.replace("+asyncpg","+psycopg"))
 
 # add your model's MetaData object here
 # for 'autogenerate' support

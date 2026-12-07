@@ -13,6 +13,7 @@ from app.repositories.business_repository import BusinessRepository
 from app.repositories.membership_repository import MembershipRepository
 from app.models.user import User
 from app.models.business import Business
+from app.models.business_membership import RoleEnum
 
 import redis.asyncio as redis
 from app.core.cache import CacheClient
@@ -93,3 +94,19 @@ async def get_idempotency_guard(cache: CacheClient = Depends(get_cache_client)) 
 
 async def get_faq_service(db: AsyncSession = Depends(get_db) ) -> FAQService:
     return FAQService(db)
+
+
+def require_role(allowed_roles: list[RoleEnum]):
+    async def dependency(
+        business: Business = Depends(get_current_business),
+        current_user: User = Depends(get_current_user),
+        db: AsyncSession = Depends(get_db),
+    ) -> User:
+        membership = await MembershipRepository(db).get_membership(current_user.id, business.id)
+        if membership is None or membership.role not in allowed_roles:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Insufficient permissions for this action",
+            )
+        return current_user
+    return dependency

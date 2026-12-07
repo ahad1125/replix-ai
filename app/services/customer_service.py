@@ -2,6 +2,7 @@ import uuid
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.repositories.customer_repository import CustomerRepository
 from app.core.exceptions import AppError
+from app.core.phone import normalize_phone
 from fastapi import status
 
 class CustomerService:
@@ -10,6 +11,7 @@ class CustomerService:
         self.customer_repo = CustomerRepository(db)
         
     async def create_customer(self, business_id: uuid.UUID, phone_number: str, **data):
+        phone_number = normalize_phone(phone_number)
         existing = await self.customer_repo.get_by_phone(business_id,phone_number)
         if existing:
             raise AppError('Customer with this phone number already exists', status_code=status.HTTP_409_CONFLICT)
@@ -23,7 +25,7 @@ class CustomerService:
         Used by WhatsApp webhook processing (Phase 8) to auto-create/find a customer
         from an incoming message, without failing if they already exist.
         """
-        
+        phone_number = normalize_phone(phone_number)
         customer = await self.customer_repo.get_by_phone(business_id, phone_number)
         if customer:
             return customer
@@ -36,6 +38,10 @@ class CustomerService:
         customer = await self.customer_repo.get_by_id(business_id, customer_id)
         if customer is None:
             raise AppError('Customer not found', status_code=status.HTTP_404_NOT_FOUND)
+        stats = await self.customer_repo.get_order_stats(business_id, customer_id)
+        customer.total_orders = stats["total_orders"]
+        customer.total_spent = stats["total_spent"]
+        customer.last_order_date = stats["last_order_date"]
         return customer
     
     async def list_customers(self, business_id: uuid.UUID, page: int, page_size: int ):

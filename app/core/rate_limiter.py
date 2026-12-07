@@ -30,10 +30,12 @@ def daily_usage_limit(max_requests: int, key_prefix: str):
     return dependency
     
 def _seconds_until_utc_midnight() -> int:
+    from datetime import timedelta
     now = datetime.now(timezone.utc)
-    tomorrow = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    tomorrow = tomorrow.replace(day=tomorrow.day + 1) if now.hour or now.minute or now.second else tommorow
-    return max(int((tomorrow - now).total_seconds()), 1)
+    tomorrow_midnight = (now + timedelta(days=1)).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    return max(int((tomorrow_midnight - now).total_seconds()), 1)
 
 def rate_limit(max_requests: int, window_seconds: int, key_prefix: str):
     
