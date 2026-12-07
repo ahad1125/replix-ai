@@ -36,6 +36,9 @@ jobs:
       REDIS_URL: redis://localhost:6379/0
       SECRET_KEY: ci-test-secret-key-at-least-32-chars-long
       GEMINI_API_KEY: dummy-ci-key
+      WHATSAPP_ACCESS_TOKEN: dummy-wa-token
+      WHATSAPP_PHONE_NUMBER_ID: "1234567890"
+      WHATSAPP_BUSINESS_ACCOUNT_ID: "1234567890"
       WHATSAPP_VERIFY_TOKEN: dummy-verify
       WHATSAPP_APP_SECRET: dummy-secret
       ENVIRONMENT: test
