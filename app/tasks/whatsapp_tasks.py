@@ -105,6 +105,37 @@ def send_whatsapp_buttons_task(
         raise
 
 
+def _run_async_in_fresh_loop(coro_factory) -> None:
+    """Run an async task function with a fresh NullPool DB engine and Redis client."""
+    from concurrent.futures import ThreadPoolExecutor
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+    from sqlalchemy.pool import NullPool
+    import redis.asyncio as aioredis
+    from app.core.config import settings
+    from app.db.session import _connect_args, _db_url
+
+    async def _isolated():
+        local_engine = create_async_engine(
+            _db_url, poolclass=NullPool, connect_args=_connect_args
+        )
+        local_session = async_sessionmaker(
+            bind=local_engine, class_=AsyncSession, expire_on_commit=False
+        )
+        local_redis = aioredis.from_url(settings.redis_url, decode_responses=True)
+        try:
+            await coro_factory(local_session, local_redis)
+        finally:
+            await local_redis.aclose()
+            await local_engine.dispose()
+
+    try:
+        asyncio.get_running_loop()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(asyncio.run, _isolated()).result()
+    except RuntimeError:
+        asyncio.run(_isolated())
+
+
 def _run_in_isolated_loop(
     business_id: uuid.UUID,
     customer_phone: str,
@@ -112,44 +143,17 @@ def _run_in_isolated_loop(
     msg_type: str,
     message_data: dict,
 ) -> None:
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        asyncio.run(
-            _process_incoming_async(
-                business_id, customer_phone, message_id, msg_type, message_data
-            )
+    _run_async_in_fresh_loop(
+        lambda session_factory, redis_conn: _process_incoming_async(
+            business_id,
+            customer_phone,
+            message_id,
+            msg_type,
+            message_data,
+            session_factory=session_factory,
+            redis_conn=redis_conn,
         )
-        return
-
-    from concurrent.futures import ThreadPoolExecutor
-    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-    from sqlalchemy.pool import NullPool
-    import redis.asyncio as aioredis
-    from app.core.config import settings
-
-    async def _isolated():
-        local_engine = create_async_engine(settings.database_url, poolclass=NullPool)
-        local_session = async_sessionmaker(
-            bind=local_engine, class_=AsyncSession, expire_on_commit=False
-        )
-        local_redis = aioredis.from_url(settings.redis_url, decode_responses=True)
-        try:
-            await _process_incoming_async(
-                business_id,
-                customer_phone,
-                message_id,
-                msg_type,
-                message_data,
-                session_factory=local_session,
-                redis_conn=local_redis,
-            )
-        finally:
-            await local_redis.aclose()
-            await local_engine.dispose()
-
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        pool.submit(asyncio.run, _isolated()).result()
+    )
 
 
 @celery_app.task(
@@ -323,10 +327,18 @@ async def _process_incoming_async(
 )
 def process_whatsapp_status_update_task(business_id_str: str, status_data: dict) -> None:
     """Update Message.delivery_status from Meta WhatsApp status webhooks."""
-    asyncio.run(_process_status_async(uuid.UUID(business_id_str), status_data))
+    _run_async_in_fresh_loop(
+        lambda session_factory, _redis: _process_status_async(
+            uuid.UUID(business_id_str), status_data, session_factory=session_factory
+        )
+    )
 
 
-async def _process_status_async(business_id: uuid.UUID, status_data: dict) -> None:
+async def _process_status_async(
+    business_id: uuid.UUID,
+    status_data: dict,
+    session_factory=AsyncSessionLocal,
+) -> None:
     wa_message_id = status_data.get("id")
     raw_status = (status_data.get("status") or "").lower()
     if not wa_message_id or raw_status not in ("sent", "delivered", "read", "failed"):
@@ -336,7 +348,7 @@ async def _process_status_async(business_id: uuid.UUID, status_data: dict) -> No
     errors = status_data.get("errors") or []
     error_code = str(errors[0].get("code")) if errors and isinstance(errors[0], dict) else None
 
-    async with AsyncSessionLocal() as db:
+    async with session_factory() as db:
         repo = ConversationRepository(db)
         await repo.update_delivery_status(
             business_id=business_id,
